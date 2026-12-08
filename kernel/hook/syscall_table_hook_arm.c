@@ -155,6 +155,8 @@ __attribute__((used))
 asmlinkage long hook_sys_execve(const char __user *filenamei, const char __user *const __user *argv, const char __user *const __user *envp, struct pt_regs *regs)
 {
 	ksu_handle_sys_execve(&filenamei, (void ***)&argv, (void ***)&envp);
+
+	extern typeof(hook_sys_execve) sys_execve;
 	return sys_execve(filenamei, argv, envp, regs);
 }
 
@@ -167,8 +169,8 @@ asm(
 "	add r3, sp, #" S_OFF "	\n"
 "	b   hook_sys_execve	\n"
 );
-extern void hook_armeabi_execve(void);
 #undef S_OFF
+extern void hook_armeabi_execve(void);
 
 #endif /* sys_execve_oabi */
 
