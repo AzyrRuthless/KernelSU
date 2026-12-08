@@ -504,7 +504,7 @@ bool ksu_is_fastbootd_requested(void)
 	return !ksu_boot_completed && fastbootd_req_flag;
 }
 
-bool ksu_is_safe_mode()
+bool ksu_is_safe_mode(void)
 {
 	// don't need to check again, userspace may call multiple times
 	static bool already_checked = false;
@@ -685,7 +685,7 @@ static void stop_init_rc_hook()
 	ksu_disable_vfs_read_branch();
 	ksu_disable_preinit_branch(nullptr);
 
-	kthread_run(ksu_hook_watchdog, NULL, "watchdog");
+	kthread_run(ksu_hook_watchdog, nullptr, "kthread");
 }
 
 static void ksu_stop_input_hook_runtime()

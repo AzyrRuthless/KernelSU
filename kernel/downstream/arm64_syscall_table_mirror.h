@@ -40,13 +40,15 @@
  *  due to that offset on 4.19+ we have to prepare and copy 2x 4096, basically as allowance for the offset.
  *  
  *  tested to work on:
- *	- 4.14 ~ 6.12
+ *	- 4.4 ~ mainline (as of 7.4~)
+ *	- 3.10 ~ 3.18? (partial, compat_sys_call_table loaded via adr, its on .text)
  *
  *  Changelog:
  *	- init, 261031
  *	- fixup offsets (adrp + add reg) on 4.19+ (261101)
  *	- hunt multiple loadsites (enskye/KyeSU/commit/1828e7190), (261102)
  *	- edge-case protection, ERANGE + scan_depth thingy, (26110?)
+ *	- wire up adrp encoder/decoder (261206)
  *
  */
 #ifndef __H_ARM64_SYSCALL_TABLE_MIRROR
@@ -55,10 +57,65 @@
 #if !defined(__aarch64__)
 static_assert(1 == 0, "ARM64 only!");
 #endif
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 9, 0) && defined(CONFIG_KALLSYMS)
+#ifdef CONFIG_KALLSYMS
+
+/**
+ * ADRP encoding (uint32_t):
+ *   31 | 30 29 | 28 27 26 25 24 | 23 ......... 5 | 4 3 2 1 0
+ *    1 | immlo |  1  0  0  0  0 |     immhi      |    Rd
+ *
+ * - so max distance is 2^20 * 4096, signed 21bits imm per 4096, then cut last pages
+ * - adrp encoding is split to two sections, immlo, 30:29, immhi, 23:5
+ */
+#define arm64_adrp_max_delta ((1LL << 20) * 4096LL - 4096LL)
+union arm64_adrp {
+	uint32_t raw;
+	struct {
+		uint32_t rd	: 5;	// yyyyy		[4:0]
+		uint32_t immhi	:19;	// 1111111111111111111	[23:5]
+		uint32_t op2	: 5;	// xxxxx		[28:24]
+		uint32_t immlo	: 2;	// 11			[30:29]
+		uint32_t op1	: 1;	// x			[31]
+	};
+};
+
+static bool arm64_insn_is_adrp(uint32_t insn)
+{
+	union arm64_adrp adrp = { .raw = insn };
+	if (adrp.op1 != 0b1) return false;
+	if (adrp.op2 != 0b10000) return false;
+	return true;
+}
+
+static uint32_t arm64_insn_adrp_set_offset(uint32_t insn, int64_t offset)
+{
+	uint32_t page = (uint32_t)(offset >> 12);
+	union arm64_adrp new_insn = { .raw = insn };
+
+	new_insn.immlo = page;		// 2 bits [1:0]
+	new_insn.immhi = page >> 2;	// 19 bits [20:2]
+
+	// pr_info("%s: insn: 0x%lx offset: 0x%lx new_insn: 0x%lx\n", __func__, insn, offset, new_insn.raw);
+	return new_insn.raw;
+}
+
+static int64_t arm64_insn_adrp_get_offset(uint32_t insn)
+{
+	union arm64_adrp adrp = { .raw = insn };
+
+	uint32_t imm21 = (adrp.immhi << 2);
+	imm21 = imm21 | adrp.immlo;
+
+	int64_t offset = (int64_t)imm21;
+
+	// now check bit 20 (23 on insn) for direction
+	if (offset & (1U << 20))
+		offset = offset - (1LL << 21); // two's complement
+
+	return offset * 4096LL;
+}
 
 #define sct_slots 512
-
 static uintptr_t sys_call_table_mpage[sct_slots * 2] __aligned(4096);
 #if defined(CONFIG_COMPAT)
 static uintptr_t compat_sys_call_table_mpage[sct_slots * 2] __aligned(4096);
@@ -78,34 +135,27 @@ scan:
 	if (copy_from_kernel_nofault((void *)&raw_insn, (void *)insn_p, sizeof(uint32_t)))
 		goto increment;
 
-	// aarch64_insn_is_##abbr, arch/arm64/include/asm/insn.h
-	if (!aarch64_insn_is_adrp(raw_insn))
+	// we can use aarch64_insn_is_##abbr, arch/arm64/include/asm/insn.h
+	// however that is not available on really old kernels
+	if (!arm64_insn_is_adrp(raw_insn))
 		goto increment;
 
 	pr_info("%s: 0x%lx insn is adrp! .inst 0x%lx \n", __func__, insn_p, raw_insn);
 
 	uintptr_t pc_pg = insn_p & ~0xFFFUL; // target, aligned to 4096
-	uintptr_t tgt = pc_pg + (long)aarch64_insn_adrp_get_offset(raw_insn);
+	uintptr_t tgt = pc_pg + (long)arm64_insn_adrp_get_offset(raw_insn);
 
 	pr_info("%s: tgt: 0x%lx target_table: 0x%lx\n", __func__, tgt, *target_table);
 	if (tgt != (*target_table & ~0xFFFUL))
 		goto increment;
 
-	/**
-	 * max distance is 2^20 * 4096, signed 21bits imm per 4096
-	 * however aarch64_insn_adrp_set_offset is s32 max
-	 *
-	 * this tigthens range check by +-scan_depth, to avoid extra logic
-	 * where multiple adrp that are few insn away from each other and
-	 * another 'loading the same table and one is going -ERANGE'
-	 */
 	int64_t offset = (int64_t)new_page - (int64_t)pc_pg;
-	if (!patched && (offset < (-0x80000000LL + __builtin_labs(scan_depth)) || offset > (0x7fffffffLL - __builtin_labs(scan_depth))))
+	if (!patched && (offset < (-arm64_adrp_max_delta + __builtin_labs(scan_depth)) || offset > (arm64_adrp_max_delta - __builtin_labs(scan_depth))))
 		return -ERANGE;
 
 	pr_info("%s: tgt 0x%lx to new_page: 0x%lx in range! (delta: %ld bytes)\n",  __func__, tgt, (uintptr_t)new_page, offset);
 
-	uint32_t new_insn = aarch64_insn_adrp_set_offset(raw_insn, (int32_t)offset);
+	uint32_t new_insn = arm64_insn_adrp_set_offset(raw_insn, offset);
 
 	pr_info("%s: new_insn: .inst 0x%lx \n", __func__, new_insn);
 
@@ -148,7 +198,7 @@ static int mirror_syscall_table(const char *native_sym, const char *compat_sym, 
 
 	pr_info("%s: addr: 0x%lx base: 0x%lx offset: %lu \n", __func__, addr, base, offset);
 
-	ssize_t new_scan_depth = ksu_get_ksym_size(target, scan_depth);
+	ssize_t new_scan_depth = get_ksym_size(target, scan_depth);
 	pr_info("%s: target: %s @ 0x%lx sz: %zu\n", __func__, native_sym, target, new_scan_depth);
 
 	int ret = arm64_adrp_patch((uintptr_t *)&native_sct, target, new_scan_depth, (void *)sys_call_table_mpage, new_table);
@@ -172,7 +222,7 @@ static int mirror_syscall_table(const char *native_sym, const char *compat_sym, 
 
 	pr_info("%s: addr: 0x%lx base: 0x%lx offset: %lu \n", __func__, addr, base, offset);
 
-	new_scan_depth = ksu_get_ksym_size(target, scan_depth);
+	new_scan_depth = get_ksym_size(target, scan_depth);
 	pr_info("%s: target: %s @ 0x%lx sz: %zu\n", __func__, compat_sym, target, new_scan_depth);
 
 	ret = arm64_adrp_patch((uintptr_t *)&compat_sct, target, new_scan_depth, (void *)compat_sys_call_table_mpage, new_table);
@@ -202,8 +252,8 @@ static void try_mirror_syscall_table(void)
 #endif
 }
 
-#else /* < 4.9 */
-#define try_mirror_syscall_table()	do { } while(0)
+#else /* !CONFIG_KALLSYMS */
+#define try_mirror_syscall_table()	do { } while (0)
 #endif
 
 #endif // __H_ARM64_SYSCALL_TABLE_MIRROR

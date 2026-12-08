@@ -76,7 +76,7 @@ static noinline __nocfi void ksu_call_audit_log_n_untrustedstring(
 }
 #endif
 
-static __always_inline int ksu_hide_setxattr_inline(const char *name, void *value, size_t size)
+static __always_inline int ksu_hide_setxattr_inline(const char *name, const void *value, size_t size)
 {
 	if (unlikely(!ksu_selinux_hide_enabled))
 		return 0;
@@ -129,7 +129,7 @@ static __always_inline int ksu_hide_setxattr_inline(const char *name, void *valu
 #endif
 	// destroy
 	pr_info_ratelimited("selinux_hide: inode_setxattr: destroy: %.*s\n", size, str);
-	replace_after_second_colon((char *)str, size);
+	replace_after_second_colon(str, size);
 	return 0;
 }
 
@@ -343,7 +343,7 @@ static int ksu_selinux_hide_init_thread(void *data)
 {
 	set_user_nice(current, 19); // low prio
 
-	if (*(volatile bool *)&ksu_vfs_read_hook)
+	while (*(volatile bool *)&ksu_vfs_read_hook)
 		msleep(1000);
 
 	const char *ksu_domain_args[] = { KERNEL_SU_DOMAIN, NULL };
