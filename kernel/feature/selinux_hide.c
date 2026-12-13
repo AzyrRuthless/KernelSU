@@ -40,7 +40,7 @@ static __always_inline int ksu_hide_setprocattr_inline(const char *name, void *v
 		return 0;
 
 	// only hook when seccomp is enabled
-	if (!ksu_is_seccomp_enabled())
+	if (!is_seccomp_enabled())
 		return 0;
 
 	// only appuid
@@ -76,13 +76,13 @@ static noinline __nocfi void ksu_call_audit_log_n_untrustedstring(
 }
 #endif
 
-static __always_inline int ksu_hide_setxattr_inline(const char *name, void *value, size_t size)
+static __always_inline int ksu_hide_setxattr_inline(const char *name, const void *value, size_t size)
 {
 	if (unlikely(!ksu_selinux_hide_enabled))
 		return 0;
 
 	// only hook when seccomp is enabled
-	if (!ksu_is_seccomp_enabled())
+	if (!is_seccomp_enabled())
 		return 0;
 
 	// only appuid
@@ -129,7 +129,7 @@ static __always_inline int ksu_hide_setxattr_inline(const char *name, void *valu
 #endif
 	// destroy
 	pr_info_ratelimited("selinux_hide: inode_setxattr: destroy: %.*s\n", size, str);
-	replace_after_second_colon((char *)str, size);
+	replace_after_second_colon(str, size);
 	return 0;
 }
 
@@ -140,7 +140,7 @@ static __nocfi ssize_t ksu_selinux_transaction_write(struct file *file, const ch
 	if (unlikely(!ksu_selinux_hide_enabled))
 		goto skip_destroy;
 
-	if (!ksu_is_seccomp_enabled())
+	if (!is_seccomp_enabled())
 		goto skip_destroy;
 
 	if (current_uid().val < 10000)
@@ -282,7 +282,7 @@ static __nocfi int ksu_sel_open_handle_status(struct inode *inode, struct file *
 	if (unlikely(!ksu_selinux_hide_enabled))
 		goto orig_page;
 
-	if (!ksu_is_seccomp_enabled())
+	if (!is_seccomp_enabled())
 		goto orig_page;
 
 	if (current_uid().val < 10000)
@@ -343,7 +343,7 @@ static int ksu_selinux_hide_init_thread(void *data)
 {
 	set_user_nice(current, 19); // low prio
 
-	if (*(volatile bool *)&ksu_vfs_read_hook)
+	while (READ_ONCE(ksu_vfs_read_hook))
 		msleep(1000);
 
 	const char *ksu_domain_args[] = { KERNEL_SU_DOMAIN, NULL };
