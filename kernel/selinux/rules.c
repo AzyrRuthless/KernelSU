@@ -1,3 +1,7 @@
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
+#include <linux/sched/mm.h>
+#endif
+
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
 #define SELINUX_POLICY_INSTEAD_SELINUX_SS
 #endif
@@ -223,7 +227,17 @@ out_unlock:
 	write_lock(lock);
 	preempt_enable();
 
+	/*
+	 * policy_rwlock is taken from f2fs inode creation, so reclaim entered
+	 * while holding it must not recurse into filesystems.
+	 */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
+	unsigned int nofs_flags = memalloc_nofs_save();
+#endif
 	apply_kernelsu_rules_fn((void *)db);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
+	memalloc_nofs_restore(nofs_flags);
+#endif
 
 	preempt_disable();
 	write_unlock(lock);
@@ -716,7 +730,17 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
 	write_lock(lock);
 	preempt_enable();
 
+	/*
+	 * policy_rwlock is taken from f2fs inode creation, so reclaim entered
+	 * while holding it must not recurse into filesystems.
+	 */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
+	unsigned int nofs_flags = memalloc_nofs_save();
+#endif
 	ret = handle_sepolicy_fn((void *)&ctx);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
+	memalloc_nofs_restore(nofs_flags);
+#endif
 
 	preempt_disable();
 	write_unlock(lock);
