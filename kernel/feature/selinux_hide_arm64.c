@@ -18,7 +18,6 @@ static void ksu_init_hook_transaction_ops_write(void);
 static void ksu_init_hook_sel_handle_status_ops_open(void);
 
 static void ksu_decide_inode_setxattr(bool sh_hooked);
-static void ksu_decide_setprocattr(bool sh_hooked);
 static bool ksu_selinux_hide_enabled __read_mostly;
 static struct page *ksu_fake_status_page __read_mostly;
 
@@ -27,7 +26,7 @@ static struct page *ksu_fake_status_page __read_mostly;
 // flag to check
 #define KSU_HAS_ARM64_SELINUX_HIDE
 
-#define __ksym_size(callsite)	ksu_get_ksym_size(callsite, (256 * sizeof(uint32_t)))
+#define __ksym_size(callsite)	get_ksym_size(callsite, (256 * sizeof(uint32_t)))
 #define patch_arm64_branches_trampolined(callsite, symbol_addr, hook)	\
 	arm64_branch_patch_trampolined(callsite, __ksym_size(callsite), symbol_addr, (uintptr_t)hook, true)
 
@@ -40,7 +39,7 @@ __attribute__((used)) struct page *sh_selinux_kernel_status_page(void)
 	if (unlikely(!ksu_selinux_hide_enabled))
 		goto orig_page;
 
-	if (!ksu_is_seccomp_enabled())
+	if (!is_seccomp_enabled())
 		goto orig_page;
 
 	if (current_uid().val < 10000)
@@ -82,7 +81,7 @@ static char *sh_simple_transaction_get(struct file *file, const char __user *buf
 	if (unlikely(!ksu_selinux_hide_enabled))
 		goto skip_destroy;
 
-	if (!ksu_is_seccomp_enabled())
+	if (!is_seccomp_enabled())
 		goto skip_destroy;
 
 	if (current_uid().val < 10000)
@@ -115,7 +114,7 @@ static void sh_simple_transaction_set(struct file *file, size_t n)
 	if (unlikely(!ksu_selinux_hide_enabled))
 		return;
 
-	if (!ksu_is_seccomp_enabled())
+	if (!is_seccomp_enabled())
 		return;
 
 	if (current_uid().val < 10000)
@@ -149,7 +148,7 @@ static inline void sh_swap_seqno(struct av_decision *avd)
 {
 	if (unlikely(!ksu_selinux_hide_enabled))
 		return;
-	if (!ksu_is_seccomp_enabled())
+	if (!is_seccomp_enabled())
 		return;
 	if (current_uid().val < 10000)
 		return;
@@ -253,7 +252,7 @@ static __always_inline const char *sh_sanitize_scontext(const char *scontext, u3
 	if (unlikely(!ksu_selinux_hide_enabled))
 		return scontext;
 
-	if (!ksu_is_seccomp_enabled())
+	if (!is_seccomp_enabled())
 		return scontext;
 
 	if (current_uid().val < 10000)
@@ -287,7 +286,7 @@ static __nocfi int sh_security_context_to_sid_core(struct selinux_state *state, 
 	if (unlikely(!ctx))
 		return -EINVAL;
 
-	return ((typeof(sh_security_context_to_sid_core) *)security_context_to_sid_core_fn)(state, ctx, scontext_len, sid, def_sid, gfp_flags, force);
+	return reinterpret_fptr(sh_security_context_to_sid_core, security_context_to_sid_core_fn)(state, ctx, scontext_len, sid, def_sid, gfp_flags, force);
 }
 #else
 static __nocfi int sh_security_context_to_sid_core(const char *scontext, u32 scontext_len, u32 *sid, u32 def_sid, gfp_t gfp_flags, int force)
@@ -297,7 +296,7 @@ static __nocfi int sh_security_context_to_sid_core(const char *scontext, u32 sco
 	if (unlikely(!ctx))
 		return -EINVAL;
 
-	return ((typeof(sh_security_context_to_sid_core) *)security_context_to_sid_core_fn)(ctx, scontext_len, sid, def_sid, gfp_flags, force);
+	return reinterpret_fptr(sh_security_context_to_sid_core, security_context_to_sid_core_fn)(ctx, scontext_len, sid, def_sid, gfp_flags, force);
 }
 #endif
 
@@ -310,7 +309,7 @@ __overloaded static int sh_security_context_to_sstate(SECURITY_CONTEXT_TO_SID_ss
 		return -EINVAL;
 
 	assume(!!&security_context_to_sid);
-	return ((typeof(sh_security_context_to_sstate) *)(void *)security_context_to_sid)(state, ctx, scontext_len, sid, gfp);
+	return reinterpret_func(sh_security_context_to_sstate, security_context_to_sid)(state, ctx, scontext_len, sid, gfp);
 }
 
 #define SECURITY_CONTEXT_TO_SID_gfp	const char *scontext, u32 scontext_len, u32 *sid, gfp_t gfp
@@ -322,7 +321,7 @@ __overloaded static int sh_security_context_to_sid_gfp(SECURITY_CONTEXT_TO_SID_g
 		return -EINVAL;
 
 	assume(!!&security_context_to_sid);
-	return ((typeof(sh_security_context_to_sid_gfp) *)(void *)security_context_to_sid)(ctx, scontext_len, sid, gfp);
+	return reinterpret_func(sh_security_context_to_sid_gfp, security_context_to_sid)(ctx, scontext_len, sid, gfp);
 }
 
 #define SECURITY_CONTEXT_TO_SID_legacy	const char *scontext, u32 scontext_len, u32 *sid
@@ -334,7 +333,7 @@ __overloaded static int sh_security_context_to_sid_legacy(SECURITY_CONTEXT_TO_SI
 		return -EINVAL;
 
 	assume(!!&security_context_to_sid);
-	return ((typeof(sh_security_context_to_sid_legacy) *)(void *)security_context_to_sid)(ctx, scontext_len, sid);
+	return reinterpret_func(sh_security_context_to_sid_legacy, security_context_to_sid)(ctx, scontext_len, sid);
 }
 
 #define sh_security_context_to_sid_overloaded _Generic(					\
@@ -377,62 +376,14 @@ failure_xattr:
 	return ret;
 }
 
-static inline int patch_branch_context_to_sid_procattr(void)
-{
-	uintptr_t target_callsite = 0x0;
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 8, 0)
-	if (!target_callsite) 
-		target_callsite = kallsyms_lookup_retry("selinux_lsm_setattr", lookup_noscan);
-#endif
-	if (!target_callsite)
-		target_callsite = kallsyms_lookup_retry("selinux_setprocattr");
-	uintptr_t symbol_addr = kallsyms_lookup_retry("security_context_to_sid_core");
-	if (!symbol_addr || !target_callsite)
-		goto noncore_procattr;
-
-	if (!security_context_to_sid_core_fn)
-		security_context_to_sid_core_fn = (void *)symbol_addr;
-
-	int ret = patch_arm64_branches_trampolined(target_callsite, symbol_addr, (uintptr_t)&sh_security_context_to_sid_core);
-	pr_info("selinux_hide: hook_site: selinux_setprocattr->security_context_to_sid_core ret: %d \n", ret);
-	if (!ret)
-		goto success_procattr;
-noncore_procattr:;
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 8, 0)
-	if (!target_callsite)
-		target_callsite = kallsyms_lookup_retry("selinux_lsm_setattr", lookup_noscan);
-#endif
-	if (!target_callsite)
-		target_callsite = kallsyms_lookup_retry("selinux_setprocattr");
-	symbol_addr = kallsyms_lookup_retry("security_context_to_sid");
-	if (!symbol_addr || !target_callsite)
-		goto failure_procattr;
-
-	ret = patch_arm64_branches_trampolined(target_callsite, symbol_addr, (uintptr_t)&sh_security_context_to_sid_overloaded);
-	pr_info("selinux_hide: hook_site: selinux_setprocattr->security_context_to_sid ret: %d \n", ret);
-	if (ret)
-		goto failure_procattr;
-success_procattr:
-	ksu_decide_setprocattr(true);
-	return ret;
-failure_procattr:
-	ksu_decide_setprocattr(false);
-	return ret;
-}
-
-static inline int patch_branch_context_to_sid(void)
-{
-	patch_branch_context_to_sid_inode_setxattr();
-	patch_branch_context_to_sid_procattr();
-	return 0;
-}
-
 static inline void init_arm64_selinux_hide(void)
 {
 	pr_info("selinux_hide: init aarch64 dedicated implementation! \n");
 	patch_branch_sel_open_handle_status();
 	patch_branches_selinux_transaction_write();
-	patch_branch_context_to_sid();
+	// NOTE: we don't touch setprocattr here due to '\n' clause
+	// https://elixir.bootlin.com/linux/v4.14.1/source/security/selinux/hooks.c#L5972
+	patch_branch_context_to_sid_inode_setxattr();
 }
 
 #undef patch_arm64_branches_trampolined
