@@ -67,6 +67,7 @@ static void vmap_patch_rwpage_put(const void *writable_p)
 	vunmap(writable_p);
 	smp_mb();
 }
+DEFINE_SCOPE_EXIT(vmap_patch_rwpage_put, const void *);
 
 /**
  * basically the trick is

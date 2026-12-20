@@ -328,9 +328,8 @@ asmlinkage long hook_armeabi_read(unsigned int fd, char __user *buf, size_t coun
 
 static int ksu_syscall_table_restore(void *data)
 {
-	set_user_nice(current, 19); // low prio
-	while (READ_ONCE(ksu_vfs_read_hook))
-		msleep(1000);
+	if (READ_ONCE(ksu_vfs_read_hook))
+		return -EAGAIN;
 
 	restore_syscall((void *)&aarch64_newfstat, __AARCH64_newfstat, (void *)hook_aarch64_newfstat_ret, native_sct);
 	restore_syscall((void *)&aarch64_read, __AARCH64_read, (void *)hook_aarch64_read, native_sct);
@@ -396,8 +395,8 @@ static void syscall_table_ksud_hook_init()
 	replace_syscall((void *)&armeabi_read, __ARMEABI_read, (void *)hook_armeabi_read, compat_sct);
 #endif // COMPAT
 
-	// start unreg kthread
-	kthread_run(ksu_syscall_table_restore, NULL, "unhook");
+	// start unreg kworker
+	kworker_poll(ksu_syscall_table_restore, nullptr, 1000);
 }
 
 static __init int ksu_syscall_table_hook_init()
