@@ -79,7 +79,7 @@ check_buf:
 	__atomic_store_n(slot, buf, __ATOMIC_RELAXED);
 	smp_mb();
 
-	if (unlikely(buf != __atomic_load_n(g_buf, __ATOMIC_ACQUIRE)))
+	if (unlikely(buf != __atomic_load_n(g_buf, __ATOMIC_SEQ_CST)))
 		goto check_buf;
 
 	return buf;
@@ -89,7 +89,7 @@ static inline void ksu_selinux_hide_put_buf(struct ksu_hide_buf **unused)
 {
 	(void)unused;
 	struct ksu_hide_buf **slot = this_cpu_ptr(ksu_selinux_hide_hazptr_slot);
-	__atomic_store_n(slot, NULL, __ATOMIC_RELEASE);
+	__atomic_store_n(slot, nullptr, __ATOMIC_RELEASE);
 	
 	preempt_enable();
 }
@@ -118,7 +118,7 @@ static noinline void ksu_add_shit_to_list(u32 cmd, const char *args[])
 	if (!args || !args[0])
 		return;
 
-	guarded_mutex_lock(&selinux_hide_list_mutex);
+	mutex_lock_guard(&selinux_hide_list_mutex);
 
 	int argc = sepol_expected_argc(cmd);
 
