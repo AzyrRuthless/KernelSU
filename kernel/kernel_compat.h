@@ -68,14 +68,13 @@ static void *kvmalloc_array_compat(size_t n, size_t size, gfp_t flags)
 }
 #define kvmalloc_array kvmalloc_array_compat
 
-static void kvfree_compat(const void *buf)
+__weak void kvfree(const void *buf)
 {
 	if (is_vmalloc_addr(buf))
 		vfree(buf);
 	else
 		kfree(buf);
 }
-#define kvfree kvfree_compat
 #endif
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 18, 0)

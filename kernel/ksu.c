@@ -324,14 +324,14 @@ static int __init kernelsu_lkm_init(void)
 	apply_kernelsu_rules();
 	cache_sid();
 	setup_ksu_cred();
-	escape_to_root_forced();
+	escape_to_root_for_init();
 
 	track_throne(false);
 	on_post_fs_data();
 	on_boot_completed();
 
 	ksu_feature_apply_forced();
-	kthread_run(ksu_disable_preinit_branch, nullptr, "kthread");
+	kworker_run(ksu_disable_preinit_branch, nullptr);
 
 	if (!!getenforce())
 		return 0;

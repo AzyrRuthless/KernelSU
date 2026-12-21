@@ -15,7 +15,7 @@ static bool ksu_selinux_hide_enabled;
 static u32 cached_su_sid;
 static u32 priv_app_sid __read_mostly = 0;
 
-static inline int ksu_selinux_get_sids()
+static int ksu_selinux_get_sids(void)
 {
 	int err = security_secctx_to_secid("u:r:priv_app:s0:c512,c768", strlen("u:r:priv_app:s0:c512,c768"), &priv_app_sid);
 	if (!err)

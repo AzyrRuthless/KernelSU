@@ -456,10 +456,12 @@ typedef unsigned __int128 uint128_t;
 
 // scoped lock, mutex
 static __always_inline void mutex_unlock_byref(struct mutex **m) { mutex_unlock(*m); }
+#define mutex_lock_scope_impl(lock, __mtx, __cond)	\
+					for (struct mutex *__mtx __cleanup(mutex_unlock_byref) = (mutex_lock(lock), (lock)), \
+						*__cond = __mtx; !!__cond; __cond = nullptr)
+#define mutex_lock_scope(lock)		mutex_lock_scope_impl(lock, __rnd_dummy_var, __rnd_dummy_var)
 #define mutex_unlock_deferred(lock)	struct mutex *__rnd_dummy_var __cleanup(mutex_unlock_byref) = (lock)
 #define mutex_lock_guard(lock)		mutex_lock(lock); mutex_unlock_deferred(lock)
-#define mutex_lock_scope(lock)		for (struct mutex *__mtx __cleanup(mutex_unlock_byref) = (mutex_lock(lock), (lock)), \
-					*__mtx_cond = __mtx; !!__mtx_cond; __mtx_cond = nullptr)
 
 // scoped lock, spinlock
 static __always_inline void spin_unlock_byref(spinlock_t **lock) { spin_unlock(*lock); }
@@ -492,19 +494,27 @@ static __always_inline void kfree_byref(void *buf) { kfree(*(void **)buf); }
  *	...
  * } // kfree(memory) is called here
  *
- * destructor is of type void (*)(const void *); so for extensive uses
- * prepare your destructor, anonymous structs are your friend.
+ * DEFINE_SCOPE_EXIT(nickname, arg_type, fn_name)
+ * DEFINE_SCOPE_EXIT(fn_name, arg_type), fn_name becomes nickname
+ * - destructor can be created this way
+ * - kfree below is an example done for you.
  */
-struct scope_exit_ctx { void (*cb)(const void *); void *arg; };
-static __always_inline void scope_exit_run(struct scope_exit_ctx *ctx)
-{
-	if (ctx->cb)
-		ctx->cb(ctx->arg);
+#define DEFINE_SCOPE_EXIT_IMPL(name, type, fn)	\
+typedef type __se_type_##name;			\
+static __always_inline				\
+void __se_run_##name(type *ref)			\
+{						\
+	if (*ref)				\
+		fn(*ref);			\
 }
-#define scope_exit_impl(__cb, __arg, __name)	struct scope_exit_ctx __name __cleanup(scope_exit_run) = { .cb = (__cb), .arg = (__arg), }
-#define scope_exit_va(fn, arg, name, ...)	scope_exit_impl(fn, arg, name)
-#define scope_exit(fn, arg, ...)		scope_exit_va(fn, arg, ##__VA_ARGS__, __rnd_dummy_var)
-#define scope_exit_cancel(name)			((name).cb = nullptr)
+#define DEFINE_SCOPE_EXIT_VA(name, type, fn, ...) DEFINE_SCOPE_EXIT_IMPL(name, type, fn)
+#define DEFINE_SCOPE_EXIT(name, type, ...)	DEFINE_SCOPE_EXIT_VA(name, type, ##__VA_ARGS__, name)
+DEFINE_SCOPE_EXIT(kfree, void *);
+
+#define scope_exit_impl(name, res, __id)	__se_type_##name __id __cleanup(__se_run_##name) = (res)
+#define scope_exit_va(name, res, id, ...)	scope_exit_impl(name, res, id)
+#define scope_exit(name, res, ...)		scope_exit_va(name, res, ##__VA_ARGS__, __rnd_dummy_var)
+#define scope_exit_cancel(id)			((id) = nullptr)
 
 /**
  * scope_once

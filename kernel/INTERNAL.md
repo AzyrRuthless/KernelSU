@@ -70,7 +70,7 @@
 - if theres no ksud to call it, it will disable itself 30s after init.rc load
 - this should be enough allowance time from init.rc to post-fs-data
 
-### kthreads
+### kworkers
 - theres a lot of these on the codebase even for mundane tasks
 - turning off hooks, watchdogs, garbage collection basically
 

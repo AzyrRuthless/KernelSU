@@ -23,21 +23,21 @@ static char __user *ksud_user_path(void)
 
 #if !defined(CONFIG_KSU_TAMPER_SYSCALL_TABLE) && defined(KSU_CAN_USE_JUMP_LABEL)
 DEFINE_STATIC_KEY_TRUE(ksu_sucompat_key);
-static inline void ksu_sucompat_enable_branch()
+static void ksu_sucompat_enable_branch(void)
 {
 	pr_info("su_compat: enable sucompat branches\n");
 	static_branch_enable(&ksu_sucompat_key);
 	smp_mb();
 }
-static inline void ksu_sucompat_disable_branch()
+static void ksu_sucompat_disable_branch(void)
 {
 	pr_info("su_compat: remove sucompat branches\n");
 	static_branch_disable(&ksu_sucompat_key);
 	smp_mb();
 }
 #else
-static inline void ksu_sucompat_enable_branch() { } // no-op
-static inline void ksu_sucompat_disable_branch() { } // no-op
+static void ksu_sucompat_enable_branch(void) { } // no-op
+static void ksu_sucompat_disable_branch(void) { } // no-op
 #endif
 
 static noinline bool __ksu_is_allow_uid_copy(uid_t uid)
