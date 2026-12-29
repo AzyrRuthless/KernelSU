@@ -21,6 +21,24 @@ void ksu_selinux_hide_exit();
 
 static int sepol_expected_argc(u32 cmd);
 
+static bool ksu_selinux_hide_enabled;
+
+static __always_inline bool should_hide_selinux(void)
+{
+	if (unlikely(!ksu_selinux_hide_enabled))
+		return false;
+
+	// only hook when seccomp is enabled
+	if (!is_seccomp_enabled())
+		return false;
+
+	// only appuid
+	if (current_uid().val < 10000)
+		return false;
+
+	return true;
+}
+
 struct ksu_hide_entry {
 	u16 len;
 	char name[];
@@ -49,7 +67,7 @@ static DEFINE_MUTEX(selinux_hide_list_mutex);
 
 static struct ksu_hide_buf *__percpu *ksu_selinux_hide_hazptr_slot __read_mostly = nullptr;
 
-static inline void ksu_selinux_hide_alloc_hazptr_slot(void)
+static void ksu_selinux_hide_alloc_hazptr_slot(void)
 {
 	ksu_selinux_hide_hazptr_slot = alloc_percpu(struct ksu_hide_buf *);
 
@@ -67,7 +85,7 @@ static inline void ksu_selinux_hide_alloc_hazptr_slot(void)
 }
 
 // NOTE: can ret null on uninitialized state
-static inline struct ksu_hide_buf *ksu_selinux_hide_get_buf(struct ksu_hide_buf **g_buf)
+static struct ksu_hide_buf *sh_get_buf(struct ksu_hide_buf **g_buf)
 {
 	// reader has to pin its own slot
 	preempt_disable();
@@ -85,16 +103,16 @@ check_buf:
 	return buf;
 }
 
-static inline void ksu_selinux_hide_put_buf(struct ksu_hide_buf **unused)
+static void sh_put_buf(struct ksu_hide_buf **unused)
 {
 	(void)unused;
 	struct ksu_hide_buf **slot = this_cpu_ptr(ksu_selinux_hide_hazptr_slot);
-	__atomic_store_n(slot, NULL, __ATOMIC_RELEASE);
+	__atomic_store_n(slot, nullptr, __ATOMIC_RELEASE);
 	
 	preempt_enable();
 }
 
-static inline void ksu_selinux_hide_hazptr_free(struct ksu_hide_buf *old_ptr)
+static void sh_hazptr_free(struct ksu_hide_buf *old_ptr)
 {
 	if (!old_ptr)
 		return;
@@ -113,13 +131,13 @@ static inline void ksu_selinux_hide_hazptr_free(struct ksu_hide_buf *old_ptr)
 	kfree(old_ptr);
 }
 
-static noinline void ksu_add_shit_to_list(u32 cmd, const char *args[])
+static void ksu_add_shit_to_list(u32 cmd, const char *args[])
 {
 	if (!args || !args[0])
 		return;
 
 	/* Allocation under this mutex can enter reclaim and reach policy_rwlock */
-	guarded_mutex_lock(&selinux_hide_list_mutex);
+	mutex_lock_guard(&selinux_hide_list_mutex);
 
 	int argc = sepol_expected_argc(cmd);
 
@@ -159,7 +177,7 @@ static noinline void ksu_add_shit_to_list(u32 cmd, const char *args[])
 		memcpy(w->name, name, name_len + 1);
 
 		struct ksu_hide_buf *old_ptr = __atomic_exchange_n(&ksu_hide_type_list, new_ptr, __ATOMIC_ACQ_REL);
-		ksu_selinux_hide_hazptr_free(old_ptr);
+		sh_hazptr_free(old_ptr);
 
 		pr_info("selinux_hide: tracking type: %s\n", w->name);
 	} else if (argc >= 2) {
@@ -215,7 +233,7 @@ static noinline void ksu_add_shit_to_list(u32 cmd, const char *args[])
 		memcpy(w_tgt->name, tgt, tgt_len + 1);
 
 		struct ksu_hide_buf *old_ptr = __atomic_exchange_n(&ksu_hide_rule_list, new_ptr, __ATOMIC_ACQ_REL);
-		ksu_selinux_hide_hazptr_free(old_ptr);
+		sh_hazptr_free(old_ptr);
 
 		pr_info("selinux_hide: tracking rule: %s %s\n", w_src->name, w_tgt->name);
 	}
@@ -312,7 +330,7 @@ static __always_inline bool ksu_parse_access_tokens(const char *str, size_t limi
 	return (*t1_len > 0) || (*t2_len > 0);
 }
 
-// callers must hold the buf pinned via ksu_selinux_hide_get_buf/put_buf
+// callers must hold the buf pinned via sh_get_buf/sh_put_buf
 static __always_inline bool ksu_type_buf_is_hidden(struct ksu_hide_buf *type_buf,
 						   const char *type_ptr, size_t type_len)
 {
@@ -336,7 +354,7 @@ static __always_inline bool ksu_type_is_hidden(const char *type_ptr, size_t type
 	if (!type_ptr || !type_len)
 		return false;
 
-	struct ksu_hide_buf *type_buf __cleanup(ksu_selinux_hide_put_buf) = ksu_selinux_hide_get_buf(&ksu_hide_type_list);
+	struct ksu_hide_buf *type_buf __cleanup(sh_put_buf) = sh_get_buf(&ksu_hide_type_list);
 	return ksu_type_buf_is_hidden(type_buf, type_ptr, type_len);
 }
 
@@ -369,7 +387,7 @@ static __always_inline bool ksu_rule_buf_is_hidden(struct ksu_hide_buf *rule_buf
 static __always_inline bool ksu_type_pair_is_hidden(const char *src_ptr, size_t src_len,
 						    const char *tgt_ptr, size_t tgt_len)
 {
-	struct ksu_hide_buf *type_buf __cleanup(ksu_selinux_hide_put_buf) = ksu_selinux_hide_get_buf(&ksu_hide_type_list);
+	struct ksu_hide_buf *type_buf __cleanup(sh_put_buf) = sh_get_buf(&ksu_hide_type_list);
 	return ksu_type_buf_is_hidden(type_buf, src_ptr, src_len) ||
 	       ksu_type_buf_is_hidden(type_buf, tgt_ptr, tgt_len);
 }
@@ -378,7 +396,7 @@ static __always_inline void ksu_type_pair_hits(const char *src_ptr, size_t src_l
 					       const char *tgt_ptr, size_t tgt_len,
 					       bool *src_hit, bool *tgt_hit)
 {
-	struct ksu_hide_buf *type_buf __cleanup(ksu_selinux_hide_put_buf) = ksu_selinux_hide_get_buf(&ksu_hide_type_list);
+	struct ksu_hide_buf *type_buf __cleanup(sh_put_buf) = sh_get_buf(&ksu_hide_type_list);
 	*src_hit = ksu_type_buf_is_hidden(type_buf, src_ptr, src_len);
 	*tgt_hit = ksu_type_buf_is_hidden(type_buf, tgt_ptr, tgt_len);
 }
@@ -389,7 +407,7 @@ static __always_inline bool ksu_rule_pair_is_hidden(const char *src_ptr, size_t 
 	if (!src_ptr || !src_len || !tgt_ptr || !tgt_len)
 		return false;
 
-	struct ksu_hide_buf *rule_buf __cleanup(ksu_selinux_hide_put_buf) = ksu_selinux_hide_get_buf(&ksu_hide_rule_list);
+	struct ksu_hide_buf *rule_buf __cleanup(sh_put_buf) = sh_get_buf(&ksu_hide_rule_list);
 	return ksu_rule_buf_is_hidden(rule_buf, src_ptr, src_len, tgt_ptr, tgt_len);
 }
 
