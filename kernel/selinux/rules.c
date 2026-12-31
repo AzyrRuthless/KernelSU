@@ -16,6 +16,7 @@ extern int avc_ss_reset(struct selinux_avc *avc, u32 seqno);
 // reset avc cache table, otherwise the new rules will not take effect if already denied
 static void reset_avc_cache(u32 seqno)
 {
+	extern void selnl_notify_policyload(u32 seqno);
 #if ((!defined(KSU_COMPAT_USE_SELINUX_STATE)) || LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0))
 	avc_ss_reset(seqno);
 	selnl_notify_policyload(seqno);
@@ -199,6 +200,11 @@ void apply_kernelsu_rules()
 
 	apply_kernelsu_rules_fn((void *)db);
 
+	if (ksu_update_sepolicy_len(db, &old_pol->policydb)) {
+		ksu_destroy_sepolicy(pol);
+		goto out_unlock;
+	}
+
 	pol->latest_granting = old_pol->latest_granting + 1;
 	rcu_assign_pointer(selinux_state.policy, pol);
 	synchronize_rcu();
@@ -245,7 +251,7 @@ out_unlock:
 
 do_stop_machine:
 	pr_info("%s: type: stop_machine()\n", __func__);
-	stop_machine(apply_kernelsu_rules_fn, (void *)db, NULL);
+	stop_machine(apply_kernelsu_rules_fn, (void *)db, nullptr);
 
 out_flush:
 	smp_mb();
@@ -605,6 +611,10 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
 		cmd_index++;
 	}
 
+	ret = ksu_update_sepolicy_len(db, &old_pol->policydb);
+	if (ret)
+		goto out_drop_new_policy;
+
 	pol->latest_granting = old_pol->latest_granting + 1;
 	rcu_assign_pointer(selinux_state.policy, pol);
 	synchronize_rcu();
@@ -747,7 +757,7 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
 	goto out_done;
 
 do_stop_machine:
-	ret = stop_machine(handle_sepolicy_fn, (void *)&ctx, NULL);
+	ret = stop_machine(handle_sepolicy_fn, (void *)&ctx, nullptr);
 
 out_done:
 	if (ret)
