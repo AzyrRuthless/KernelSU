@@ -735,6 +735,7 @@ static int do_disable_escape_to_root(void __user *arg)
  * module's undefined symbols before init_module, so the kernel never parses
  * the module ELF itself.
  */
+#ifdef CONFIG_64BIT
 static int do_lookup_symbols(void __user *arg)
 {
 	struct ksu_lookup_symbols_cmd cmd;
@@ -807,6 +808,9 @@ out:
 	kvfree(addrs);
 	return ret;
 }
+#else
+static int do_lookup_symbols(void __user *arg) { return -ENOSYS; }
+#endif
 
 // IOCTL handlers mapping table
 static const struct ksu_ioctl_cmd_map ksu_ioctl_handlers[] = {
@@ -836,6 +840,8 @@ static const struct ksu_ioctl_cmd_map ksu_ioctl_handlers[] = {
 	{ .cmd = KSU_IOCTL_GET_SULOG_FD, .name = "GET_SULOG_FD", .handler = do_get_sulog_fd, .perm_check = only_root },
 	{ .cmd = KSU_IOCTL_DISABLE_ESCAPE_TO_ROOT, .name = "DISABLE_ESCAPE_TO_ROOT", .handler = do_disable_escape_to_root, .perm_check = only_root, .allow_su_session = true },
 	{ .cmd = KSU_IOCTL_LOOKUP_SYMBOLS, .name = "LOOKUP_SYMBOLS", .handler = do_lookup_symbols, .perm_check = only_root },
+	{ .cmd = KSU_IOCTL_GET_UID_POLICY_SNAPSHOT, .name = "GET_UID_POLICY_SNAPSHOT", .handler = ksu_uid_policy_get_snapshot, .perm_check = manager_or_root },
+	{ .cmd = KSU_IOCTL_GET_UID_POLICY_EVENT_FD, .name = "GET_UID_POLICY_EVENT_FD", .handler = ksu_uid_policy_get_event_fd, .perm_check = manager_or_root },
 	{ .cmd = 0, .name = NULL, .handler = NULL, .perm_check = NULL } // Sentinel
 };
 

@@ -16,6 +16,7 @@
 #ifndef CONFIG_KALLSYMS_ALL
 #error "LKM requires KALLSYMS_ALL!"
 #endif
+#define LSM_USES_BRANCH_LINK
 #endif // MODULE
 
 #include "kernel_includes.h"
@@ -42,13 +43,14 @@
 #include "include/klog.h"
 #include "include/ksu.h"
 
-// kernel compat
 #include "kernel_compat.h"
 #include "include/util.h"
+#include "kernel_helpers.h"
 
 #include "policy/app_profile.h"
 #include "policy/allowlist.h"
 #include "policy/feature.h"
+#include "policy/uid_policy.h"
 #include "manager/apk_sign.h"
 #include "manager/manager_identity.h"
 #include "manager/throne_tracker.h"
@@ -89,6 +91,8 @@
 #endif
 
 #ifdef CONFIG_ARM64
+#include "external/arm64_clear_cache.h"
+#include "downstream/arm64_insn_common.h"
 #include "downstream/arm64_branch_patch.h"
 #include "downstream/arm64_syscall_table_mirror.h"
 #include "downstream/arm64_tiny_trampoline.h"
@@ -98,18 +102,24 @@
 #include "downstream/kprobes_common.h"
 #endif
 
-#include "downstream/slow_avc_audit_defs.h"
-#include "downstream/tiny_sulog.h"
-#include "downstream/toolkit.h"
+#if defined(CONFIG_ARM64) && defined(CONFIG_KALLSYMS)
+#include "downstream/ksu_fgetpriority.h"
+#define KSU_CAN_USE_FGETPRIORITY
+#endif
 
 #ifdef CONFIG_KSU_HOSTSREDIRECT
 #include "downstream/ksu_hostsredirect.h"
 #endif
 
+#include "downstream/slow_avc_audit_defs.h"
+#include "downstream/tiny_sulog.h"
+#include "downstream/toolkit.h"
+
 // unity build
 #include "policy/allowlist.c"
 #include "policy/app_profile.c"
 #include "policy/feature.c"
+#include "policy/uid_policy.c"
 #include "manager/apk_sign.c"
 #include "manager/pkg_observer.c"
 #include "manager/throne_tracker.c"
@@ -189,51 +199,50 @@
 #else
 	#define FEAT_1 ""
 #endif
-#if defined(CONFIG_KSU_EXTRAS)
-	#define FEAT_2 " +extras"
+#if defined(CONFIG_KSU_TAMPER_SYSCALL_TABLE)
+	#define FEAT_2 " +syscall_table_hook"
 #else
 	#define FEAT_2 ""
 #endif
-#if defined(CONFIG_KSU_TAMPER_SYSCALL_TABLE)
-	#define FEAT_3 " +syscall_table_hook"
+#if !defined(CONFIG_KSU_LSM_SECURITY_HOOKS)
+	#define FEAT_3 " -lsm_hooks"
 #else
 	#define FEAT_3 ""
 #endif
-#if !defined(CONFIG_KSU_LSM_SECURITY_HOOKS)
-	#define FEAT_4 " -lsm_hooks"
+#if defined(CONFIG_KSU_HACK_ARM64_BRANCH_LINK)
+	#define FEAT_4 " +arm64_branch_link"
 #else
 	#define FEAT_4 ""
 #endif
-#if defined(CONFIG_KSU_HACK_ARM64_BRANCH_LINK)
-	#define FEAT_5 " +arm64_branch_link"
+#if defined(MODULE)
+	#define FEAT_5 " +lkm"
 #else
 	#define FEAT_5 ""
 #endif
-#if defined(KSU_COMPAT_HAS_EXPORTED_POLICY_RWLOCK)
-	#define FEAT_6 " +policy_rwlock"
-#else
-	#define FEAT_6 ""
-#endif
-#if defined(MODULE)
-	#define FEAT_7 " +lkm"
-#else
-	#define FEAT_7 ""
-#endif
 
-#define EXTRA_FEATURES FEAT_1 FEAT_2 FEAT_3 FEAT_4 FEAT_5 FEAT_6 FEAT_7
+#define EXTRA_FEATURES FEAT_1 FEAT_2 FEAT_3 FEAT_4 FEAT_5
 
 static inline void ksu_print_build_info(void)
 {
-	pr_info("Initialized on: %s (%s)%s\n", UTS_RELEASE, UTS_MACHINE, EXTRA_FEATURES);
+	down_read(&uts_sem);
+	struct new_utsname *u = utsname();
+	if (u)
+		pr_info("Initialized on: %s (%s)%s\n", u->release, u->machine, EXTRA_FEATURES);
+	up_read(&uts_sem);
 
 #if defined(__VERSION__) && defined(__STDC_VERSION__)
 #if defined(__clang_version__)
-	pr_info("Built with: Clang %d.%d.%d w/ stdc: %ld\n", __clang_major__, __clang_minor__, __clang_patchlevel__, __STDC_VERSION__);
+	pr_info("Compiled with: Clang %d.%d.%d w/ stdc: %ld\n", __clang_major__, __clang_minor__, __clang_patchlevel__, __STDC_VERSION__);
 #else
-	pr_info("Built with: GCC %s w/ stdc: %ld\n", __VERSION__, __STDC_VERSION__);
+	pr_info("Compiled with: GCC %s w/ stdc: %ld\n", __VERSION__, __STDC_VERSION__);
 #endif
 #endif
 
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wpragmas"
+#pragma GCC diagnostic ignored "-Wdate-time"
+	pr_info("Build date: " __TIMESTAMP__ "\n");
+#pragma GCC diagnostic pop
 }
 
 static int __init kernelsu_init(void)
@@ -324,14 +333,14 @@ static int __init kernelsu_lkm_init(void)
 	apply_kernelsu_rules();
 	cache_sid();
 	setup_ksu_cred();
-	escape_to_root_forced();
+	escape_to_root_for_init();
 
 	track_throne(false);
 	on_post_fs_data();
 	on_boot_completed();
 
 	ksu_feature_apply_forced();
-	kthread_run(ksu_disable_preinit_branch, nullptr, "kthread");
+	kworker_run(ksu_disable_preinit_branch, nullptr);
 
 	if (!!getenforce())
 		return 0;
