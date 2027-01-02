@@ -54,10 +54,6 @@ CFLAGS_ksu.o += -DKSU_PACKAGE_NAME=\"$(KSU_PACKAGE_NAME)\"
 CFLAGS_ksu.o += -DEXPECTED_SIZE=$(KSU_EXPECTED_SIZE)
 CFLAGS_ksu.o += -DEXPECTED_HASH=\"$(KSU_EXPECTED_HASH)\"
 
-ifeq ($(shell grep -q " current_sid(void)" $(srctree)/security/selinux/include/objsec.h; echo $$?),0)
-CFLAGS_ksu.o += -DKSU_COMPAT_HAS_CURRENT_SID
-endif
-
 ifeq ($(shell grep -q "struct selinux_state " $(srctree)/security/selinux/include/security.h; echo $$?),0)
 CFLAGS_ksu.o += -DKSU_COMPAT_HAS_SELINUX_STATE
 endif
@@ -97,7 +93,7 @@ endif
 
 CFLAGS_ksu.o += $(call cc-option, -Wno-declaration-after-statement)
 CFLAGS_ksu.o += $(call cc-option, -Wno-implicit-function-declaration)
-CFLAGS_ksu.o += $(call cc-option, -Wno-missing-prototypes)
+# CFLAGS_ksu.o += $(call cc-option, -Wno-missing-prototypes)
 CFLAGS_ksu.o += $(call cc-option, -Wno-strict-prototypes)
 CFLAGS_ksu.o += $(call cc-option, -Wno-int-conversion)
 CFLAGS_ksu.o += $(call cc-option, -Wno-int-to-pointer-cast)
@@ -111,7 +107,6 @@ CFLAGS_ksu.o += $(call cc-option, -Wno-incompatible-pointer-types-discards-quali
 CFLAGS_ksu.o += $(call cc-option, -Wno-discarded-qualifiers)
 CFLAGS_ksu.o += $(call cc-option, -Wno-deprecated-octal-literals)
 CFLAGS_ksu.o += $(call cc-option, -Wno-constant-logical-operand)
-CFLAGS_ksu.o += $(call cc-option, -Wno-alloca)
 
 # dont be too strict
 CFLAGS_REMOVE_ksu.o += -Werror
@@ -135,6 +130,14 @@ CFLAGS_ksu.o += $(call cc-option, -std=gnu11)
 CFLAGS_ksu.o += $(call cc-option, -std=gnu17)
 CFLAGS_ksu.o += $(call cc-option, -std=gnu23)
 CFLAGS_ksu.o += $(call cc-option, -std=gnu2y)
+
+# none of the code here uses it, however, this breaks compilation
+# on 3.x kernels as some headers still expose 'extern inline'
+ifeq ($(CONFIG_KSU_HEURISTIC_IN_TREE_BUILD),y)
+	ifeq ($(shell [ "$(VERSION)" -lt 4 ] 2>/dev/null && echo $$?),0)
+	CFLAGS_ksu.o += $(call cc-option, -fgnu89-inline)
+	endif
+endif
 
 #ifeq ($(shell $(CC) -v 2>&1 | grep -q 'clang'; echo $$?),0)
 # $(info -- KernelSU/CC: clang!)
@@ -173,6 +176,7 @@ CFLAGS_REMOVE_ksu.o += -enable-trivial-auto-var-init-zero-knowing-it-will-be-rem
 # if cflags can be macro'd, this will be called 'TRUST_ME'
 CFLAGS_ksu.o += -fno-stack-protector -fno-stack-check
 CFLAGS_REMOVE_ksu.o += -fsanitize=shadow-call-stack
+CFLAGS_REMOVE_ksu.o += -fno-conserve-stack
 endif # CONFIG_KSU_DEBUG
 
 # Native fallback targets matching the traditional out-of-tree build method
